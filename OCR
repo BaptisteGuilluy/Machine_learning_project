@@ -1,0 +1,145 @@
+import torch
+import torch.nn as nn
+import torch.optim as optim
+from torch.utils.data import DataLoader
+from sklearn.metrics import confusion_matrix, classification_report,accuracy_score
+import seaborn as sns
+from load_image_dataset import MyDataset, dataset
+import matplotlib.pyplot as plt
+from torch.utils.data import random_split
+from jiwer import cer
+
+
+class OCRModel(nn.Module):
+    def __init__(self, num_classes):
+        super(OCRModel, self).__init__()
+        self.features = nn.Sequential(
+            nn.Conv2d(1, 32, kernel_size=3, padding=1),
+            nn.ReLU(),
+            nn.MaxPool2d(2),
+
+            nn.Conv2d(32, 64, kernel_size=3, padding=1),
+            nn.ReLU(),
+            nn.MaxPool2d(2),
+
+            nn.Conv2d(64,128, kernel_size=3, padding=1),
+            nn.ReLU(),
+            
+        )
+        self.classifier = nn.Sequential(
+            nn.Flatten(),
+            nn.Linear(128 *7 * 7, 256), #cant use 3.5 because float ,we cant use 3 pooling
+            nn.ReLU(),
+            nn.Dropout(0.3),
+            nn.Linear(256, num_classes)
+        )
+
+    def forward(self, x):
+        x = self.features(x)
+        x = self.classifier(x)
+        return x
+    
+device = torch.device("cpu")
+num_classes = len(dataset.mapping)
+model = OCRModel(num_classes).to(device)
+criterion = nn.CrossEntropyLoss()
+optimizer = optim.Adam(model.parameters(), lr=0.001)
+
+
+train_size = int(0.8 * len(dataset))
+val_size = len(dataset) - train_size
+train_subset, val_subset = random_split(dataset, [train_size, val_size])
+train_loader = DataLoader(train_subset, batch_size=64, shuffle=True)
+val_loader = DataLoader(val_subset, batch_size=64, shuffle=False)
+
+char_to_idx = {char: idx for idx, char in dataset.mapping.items()}
+
+
+model.train()
+for epoch in range(2):
+    for imgs, char_lbls in train_loader:
+        
+       
+        labels = torch.tensor([char_to_idx[c] for c in char_lbls]).to(device)
+        imgs = imgs.to(device)
+        
+        optimizer.zero_grad()
+        outputs = model(imgs)
+        loss = criterion(outputs, labels)
+        loss.backward()
+        optimizer.step()
+    print(f"Epoch {epoch+1} terminée.")
+
+
+
+
+
+
+#-------------------CER----------------
+model.eval()
+all_preds_chars = []
+all_true_chars = []
+
+with torch.no_grad():
+    for imgs, char_lbls in val_loader:
+        imgs = imgs.to(device)
+        outputs = model(imgs)
+        preds_idx = torch.argmax(outputs, dim=1)
+        
+    
+        for i in range(len(preds_idx)):
+            pred_char = dataset.mapping[preds_idx[i].item()]
+            true_char = char_lbls[i]
+            
+            all_preds_chars.append(pred_char)
+            all_true_chars.append(true_char)
+            str_true = "".join(all_true_chars)
+str_pred = "".join(all_preds_chars)
+
+error_rate = cer(str_true, str_pred)
+accuracy = (1 - error_rate) * 100
+
+print(f"\n--- RAPPORT DE VÉRACITÉ OCR ---")
+print(f"Taux d'Erreur Caractère (CER): {error_rate:.4f}")
+print(f"Précision Globale estimée : {accuracy:.2f}%")
+
+
+print("\nPrécision par classe :")
+print(classification_report(all_true_chars, all_preds_chars, zero_division=0))
+
+
+print("\nExemples d'erreurs d'interprétation :")
+count = 0
+for t, p in zip(all_true_chars, all_preds_chars):
+    if t != p and count < 10:
+        print(f"Réel: '{t}' -> Prédit: '{p}'")
+        count += 1
+
+
+#-----------------matrice de confusion----------------
+all_preds = []
+all_true = []
+
+with torch.no_grad():
+    for imgs, char_lbls in train_loader:
+        labels = torch.tensor([list(dataset.mapping.values()).index(c) for c in char_lbls])
+        outputs = model(imgs.to(device))
+        preds = torch.argmax(outputs, dim=1)
+        
+        all_preds.extend(preds.cpu().numpy())
+        all_true.extend(labels.numpy())
+        if len(all_preds) > 1000: break
+
+
+classes = [dataset.mapping[i] for i in range(num_classes)]
+cm = confusion_matrix(all_true, all_preds)
+
+
+
+plt.figure(figsize=(12, 10))
+sns.heatmap(cm, annot=False, cmap='Blues', xticklabels=classes, yticklabels=classes)
+plt.xlabel('Prédiction')
+plt.ylabel('Réalité')
+plt.title('Matrice de Confusion OCR')
+
+plt.show()

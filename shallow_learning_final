@@ -1,0 +1,260 @@
+import pandas as pd 
+import numpy as np
+import matplotlib.pyplot as plt
+import seaborn as sns
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler
+from sklearn.tree import DecisionTreeRegressor
+from sklearn.metrics import mean_absolute_error
+from sklearn.ensemble import RandomForestRegressor
+from sklearn.impute import SimpleImputer
+from sklearn.preprocessing import OrdinalEncoder
+from sklearn.preprocessing import OneHotEncoder
+from sklearn.pipeline import Pipeline
+from sklearn.compose import ColumnTransformer
+from sklearn.cluster import KMeans
+from sklearn.model_selection import cross_val_score
+from xgboost import XGBRegressor
+from sklearn.feature_selection import mutual_info_regression
+from sklearn.linear_model import LinearRegression
+from sklearn.neural_network import MLPRegressor
+from sklearn.model_selection import learning_curve
+from sklearn.preprocessing import LabelEncoder
+
+
+
+def show_data(data):
+    print(data.head())
+    print(data.describe())
+    print(data.info())
+
+def make_mi_scores(X, y, discrete_features, feature_names):
+    mi_scores = mutual_info_regression(X, y, discrete_features=discrete_features)
+    mi_scores = pd.Series(mi_scores, name="MI Scores", index=feature_names)
+    mi_scores = mi_scores.sort_values(ascending=False)
+    return mi_scores
+
+def plot_mi_scores(scores):
+    scores = scores.sort_values(ascending=True)
+    plt.figure(figsize=(10, 6))
+    plt.barh(scores.index, scores.values)
+    plt.title("Mutual Information Scores")
+    plt.xlabel("MI Score")
+    plt.tight_layout()
+    plt.show()
+
+def plot_mi_scores_pretty(scores):
+    scores = scores.sort_values(ascending=True)
+    plt.figure(figsize=(12, 10))
+    sns.set_style("whitegrid")
+    colors = sns.color_palette("viridis", len(scores))
+    bars = plt.barh(scores.index, scores.values, color=colors, edgecolor='black')
+    
+    for bar in bars:
+        plt.text(bar.get_width() + 0.001, bar.get_y() + bar.get_height()/2, 
+                 f'{bar.get_width():.3f}', va='center', fontweight='bold')
+
+    plt.title("Importance des Variables (Mutual Information)", fontsize=15)
+    plt.tight_layout()
+    plt.show()
+
+def plot_learning_curves(estimator, X, y, name):
+    train_sizes, train_scores, test_scores = learning_curve(
+        estimator, X, y, cv=3, scoring='neg_mean_absolute_error',
+        train_sizes=np.linspace(0.1, 1.0, 5), n_jobs=-1
+    )
+    
+    train_mean = -np.mean(train_scores, axis=1)
+    test_mean = -np.mean(test_scores, axis=1)
+
+    plt.figure(figsize=(10, 6))
+    plt.plot(train_sizes, train_mean, 'o-', color="r", label="Erreur Entraînement")
+    plt.plot(train_sizes, test_mean, 'o-', color="g", label="Erreur Validation")
+    plt.title(f"Learning Curve - {name}")
+    plt.xlabel("Nombre d'exemples d'entraînement")
+    plt.ylabel("MAE")
+    plt.legend(loc="best")
+    plt.grid(True)
+    plt.show()
+
+def plot_regression_results(y_true, y_pred, name):
+    plt.figure(figsize=(8, 8))
+    plt.scatter(y_true, y_pred, alpha=0.1, s=1) # alpha faible pour voir la densité sur 600k points
+    plt.plot([y_true.min(), y_true.max()], [y_true.min(), y_true.max()], 'r--', lw=2)
+    plt.title(f"Prédictions vs Réalité - {name}")
+    plt.xlabel("Vrais Scores")
+    plt.ylabel("Scores Prédits")
+    plt.show()
+
+
+
+
+
+data_filepath = "./student_failure/train.csv"
+data = pd.read_csv(data_filepath)
+df = data.copy()
+
+
+## -------------Feature engineering------------------
+sleep_categories = ['poor', 'average', 'good']
+exam_categories = ['easy', 'moderate', 'hard']
+sleep_val_map = {'poor': 1, 'average': 2, 'good': 3}
+
+label_enc = LabelEncoder()
+df['diplôme_code'] = label_enc.fit_transform(df['diplôme'])
+
+
+df['Diplôme x Etude'] = df['diplôme_code'] * df['heures_etude']
+df['Sommeil_etude'] = df['qualité_sommeil'].map(sleep_val_map) * df['heures_sommeil']
+df['Total_Engagement'] = (df['assiduité_classe'] / 100) * df['heures_etude']
+df['Interaction_Engagement'] =   df['heures_sommeil'] * (df['assiduité_classe']/100)
+
+
+
+
+X = df.drop(['score_examen','id','diplôme', 'diplôme_code','taille_etudiant','heures_fête','age'], axis=1)
+y = df['score_examen']
+
+numerical_cols = X.select_dtypes(include=['int64', 'float64']).columns.tolist()
+ordinal_cols = [ 'difficulté_examen', 'qualité_sommeil']
+
+categorical_cols = ['accès_internet', 'méthode_etude', 'évaluation_établissement']
+
+X_train, X_valid, y_train, y_valid = train_test_split(X, y, train_size=0.8, test_size=0.2, random_state=0)
+
+# -------------Pipeline -----------------
+
+numerical_transformer = Pipeline(steps=[
+    ('imputer', SimpleImputer(strategy='mean')),
+    ('scaler', StandardScaler())
+])
+
+ord_transformer = Pipeline(steps=[
+    ('imputer', SimpleImputer(strategy='most_frequent')),
+    ('ordinal', OrdinalEncoder(categories=[ exam_categories, sleep_categories]))
+])
+
+categorical_transformer = Pipeline(steps=[
+    ('imputer', SimpleImputer(strategy='most_frequent')),
+    ('onehot', OneHotEncoder(handle_unknown='ignore', sparse_output=False))
+])
+
+preprocessor = ColumnTransformer(
+    transformers=[
+        ('num', numerical_transformer, numerical_cols),
+        ('ord', ord_transformer, ordinal_cols),
+        ('cat', categorical_transformer, categorical_cols)
+    ],
+    n_jobs=4
+)
+
+
+# --- MI Scores ---------------------
+
+X_transformed = preprocessor.fit_transform(X)
+
+
+cat_names = preprocessor.named_transformers_['cat']['onehot'].get_feature_names_out(categorical_cols)
+all_feature_names = np.concatenate([numerical_cols, ordinal_cols, cat_names])
+
+discrete_mask = [False]*len(numerical_cols) + [True]*(len(ordinal_cols) + len(cat_names))
+
+
+mi_scores = make_mi_scores(X_transformed, y, discrete_mask, all_feature_names)
+plot_mi_scores_pretty(mi_scores)
+
+
+#-----------matrice de corrélation----------------
+df_full_encoded = pd.DataFrame(X_transformed, columns=all_feature_names)
+df_full_encoded['score_examen'] = y.values 
+corr_full = df_full_encoded.corr()
+
+plt.figure(figsize=(16, 14))
+
+
+sns.heatmap(
+    corr_full, 
+    cmap="coolwarm", 
+    annot=True, 
+    fmt=".2f", 
+    linewidths=0.5,
+    annot_kws={"size": 8} 
+)
+
+plt.title("Matrice de Corrélation Globale (Toutes Features)", fontsize=20, weight='bold')
+plt.show()
+
+   
+# ------------------------modele----------
+
+
+model_1 = LinearRegression()
+pipeline_model_1 =Pipeline(steps=[('preprocessor', preprocessor), ('model', model_1)])
+
+
+model_2 = XGBRegressor(
+    n_estimators=1000, 
+    learning_rate=0.05, 
+    max_depth=7,      
+    tree_method='hist', 
+    random_state=0,
+    n_jobs=4
+)
+pipeline_model_2 = Pipeline(steps=[('preprocessor', preprocessor), ('model', model_2)])
+
+model_3 = RandomForestRegressor(
+    n_estimators=500,
+    max_depth=10,
+    random_state=0,
+    n_jobs=4
+)
+pipeline_model_3 = Pipeline(steps=[('preprocessor', preprocessor), ('model', model_3)])
+
+model_deep = MLPRegressor(hidden_layer_sizes=(128, 64, 32), 
+                          batch_size=1024,
+                          activation='relu', 
+                          solver='adam', 
+                          max_iter=500, 
+                          early_stopping=True, 
+                          random_state=0)
+pipeline_deep = Pipeline(steps=[('preprocessor', preprocessor), ('model', model_deep)])
+
+
+
+
+##------------AFFICHAGE------------------
+scores = -1 * cross_val_score(
+    pipeline_model_1, X, y, 
+    cv=5, 
+    scoring='neg_mean_absolute_error', 
+    n_jobs=4  
+)
+
+
+final_scores = {}
+
+y_mean = y_train.mean()
+final_scores['Baseline (Moyenne)'] = mean_absolute_error(y_valid, [y_mean]*len(y_valid))
+
+pipelines = {
+    "Simple (Linéaire)": pipeline_model_1,
+    "Complexe (XGBoost)": pipeline_model_2,
+    "Deep (Réseau Neurones)": pipeline_deep,
+    "Forêt Aléatoire": pipeline_model_3
+}
+
+for name, pipe in pipelines.items():
+    pipe.fit(X_train, y_train)
+    preds = pipe.predict(X_valid)
+    final_scores[name] = mean_absolute_error(y_valid, preds)
+
+
+df_results = pd.DataFrame(list(final_scores.items()), columns=['Modèle', 'MAE']).sort_values('MAE')
+print(df_results)
+
+plt.figure(figsize=(10, 6))
+sns.barplot(x='MAE', y='Modèle', data=df_results, palette='magma')
+plt.title("Comparaison de la MAE (Plus bas = Meilleur)")
+plt.show()
+
+plot_learning_curves(pipeline_model_2, X_train, y_train, "XGBoost")

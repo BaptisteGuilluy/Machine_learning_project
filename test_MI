@@ -1,0 +1,53 @@
+import pandas as pd 
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.preprocessing import LabelEncoder
+from sklearn.feature_selection import mutual_info_regression
+from sklearn.impute import SimpleImputer
+import seaborn as sns
+
+def make_mi_scores(X, y, discrete_features):
+    mi_scores = mutual_info_regression(X, y, discrete_features=discrete_features, random_state=42)
+    mi_scores = pd.Series(mi_scores, name="MI Scores", index=X.columns)
+    mi_scores = mi_scores.sort_values(ascending=False)
+    return mi_scores
+
+def plot_mi_scores(scores):
+    scores = scores.sort_values(ascending=True)
+    plt.figure(figsize=(10, 8))
+
+    colors = ['orange' if " x " in index else 'skyblue' for index in scores.index]
+    plt.barh(scores.index, scores.values, color=colors)
+    plt.title("Importance des Variables (Mutual Information)")
+    plt.xlabel("MI Score")
+    plt.tight_layout()
+    plt.show()
+
+data_filepath = "./student_failure/train.csv"
+data = pd.read_csv(data_filepath)
+W = data.copy()
+
+
+num_imputer = SimpleImputer(strategy='mean')
+cat_imputer = SimpleImputer(strategy='most_frequent')
+
+num_cols = W.select_dtypes(include=['int64', 'float64']).columns
+cat_cols = W.select_dtypes(include=['object']).columns
+
+W[num_cols] = num_imputer.fit_transform(W[num_cols])
+W[cat_cols] = cat_imputer.fit_transform(W[cat_cols])
+
+le = LabelEncoder()
+W['diplôme_code'] = le.fit_transform(W['diplôme'])
+W['Diplôme x Etude'] = W['diplôme_code'] * W['heures_etude']
+
+
+for col in cat_cols:
+    W[col] = le.fit_transform(W[col])
+X_numeric = W.drop(['score_examen', 'id','taille'], axis=1, errors='ignore')
+Z = data['score_examen'] 
+
+discrete_features = X_numeric.dtypes == int
+
+mi_scores = make_mi_scores(X_numeric, Z, discrete_features=discrete_features)
+plot_mi_scores(mi_scores)
